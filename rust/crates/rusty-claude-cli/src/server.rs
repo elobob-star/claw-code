@@ -79,7 +79,7 @@ async fn chat_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ChatRequest>,
 ) -> impl IntoResponse {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(128);
 
     let cli_state = state.cli.clone();
     let input = req.message.clone();
@@ -92,8 +92,29 @@ async fn chat_handler(
         }
     });
 
-    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx)
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx)
         .map(|msg| Ok::<_, Infallible>(Event::default().data(msg)));
 
     Sse::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum_test::TestServer;
+
+    #[tokio::test]
+    async fn health_check_returns_ok() {
+        let app = Router::new()
+            .route("/api/health", get(health_handler));
+
+        let server = TestServer::new(app).unwrap();
+        let response = server.get("/api/health").await;
+
+        assert_eq!(response.status_code(), StatusCode::OK);
+        response.assert_json(&HealthResponse {
+            status: "ok".to_string(),
+        });
+    }
 }

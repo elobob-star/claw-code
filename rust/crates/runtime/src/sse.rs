@@ -152,6 +152,50 @@ impl IncrementalSseParser {
 #[cfg(test)]
 mod tests {
     use super::{IncrementalSseParser, SseEvent};
+    use crate::conversation::{AssistantEvent, PromptCacheEvent};
+    use crate::usage::TokenUsage;
+
+    #[test]
+    fn format_assistant_event_handles_all_variants() {
+        let text_event = AssistantEvent::TextDelta("hello".to_string());
+        let sse = super::format_assistant_event(&text_event).unwrap();
+        assert_eq!(sse.event.as_deref(), Some("TextDelta"));
+        assert_eq!(sse.data, r#""hello""#);
+
+        let tool_event = AssistantEvent::ToolUse {
+            id: "tool_1".to_string(),
+            name: "echo".to_string(),
+            input: "{\"val\": 1}".to_string(),
+        };
+        let sse = super::format_assistant_event(&tool_event).unwrap();
+        assert_eq!(sse.event.as_deref(), Some("ToolUse"));
+        assert!(sse.data.contains("tool_1"));
+        assert!(sse.data.contains("echo"));
+
+        let usage_event = AssistantEvent::Usage(TokenUsage {
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 5,
+        });
+        let sse = super::format_assistant_event(&usage_event).unwrap();
+        assert_eq!(sse.event.as_deref(), Some("Usage"));
+        assert!(sse.data.contains("10"));
+
+        let stop_event = AssistantEvent::MessageStop;
+        let sse = super::format_assistant_event(&stop_event).unwrap();
+        assert_eq!(sse.event.as_deref(), Some("MessageStop"));
+        assert_eq!(sse.data, "{}");
+
+        let cache_event = AssistantEvent::PromptCache(PromptCacheEvent {
+            unexpected: false,
+            reason: "none".to_string(),
+            previous_cache_read_input_tokens: 0,
+            current_cache_read_input_tokens: 0,
+            token_drop: 0,
+        });
+        assert!(super::format_assistant_event(&cache_event).is_none());
+    }
 
     #[test]
     fn parses_streaming_events() {

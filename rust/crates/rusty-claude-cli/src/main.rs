@@ -3742,22 +3742,32 @@ impl LiveCli {
     pub fn run_turn_sse(
         &mut self,
         input: &str,
-        tx: tokio::sync::mpsc::UnboundedSender<String>,
+        tx: tokio::sync::mpsc::Sender<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mut runtime, hook_abort_monitor) = self.prepare_turn_runtime(true)?;
 
-        if let Some(client) = runtime.runtime.as_mut().map(runtime::ConversationRuntime::api_client_mut) {
+        if let Some(client) = runtime
+            .runtime
+            .as_mut()
+            .map(runtime::ConversationRuntime::api_client_mut)
+        {
             client.set_sse_tx(Some(tx));
         }
 
         let mut permission_prompter = CliPermissionPrompter::new(self.permission_mode);
         let result = runtime.run_turn(input, Some(&mut permission_prompter));
         hook_abort_monitor.stop();
-        if result.is_ok() {
-            self.persist_session()?;
+        match result {
+            Ok(_) => {
+                self.replace_runtime(runtime)?;
+                self.persist_session()?;
+                Ok(())
+            }
+            Err(error) => {
+                self.replace_runtime(runtime)?;
+                Err(error.into())
+            }
         }
-        self.replace_runtime(runtime)?;
-        result.map(|_| ()).map_err(Into::into)
     }
 
     fn run_turn(&mut self, input: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -6721,7 +6731,7 @@ struct AnthropicRuntimeClient {
     tool_registry: GlobalToolRegistry,
     progress_reporter: Option<InternalPromptProgressReporter>,
     reasoning_effort: Option<String>,
-    sse_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    sse_tx: Option<tokio::sync::mpsc::Sender<String>>,
 }
 
 impl AnthropicRuntimeClient {
@@ -6795,7 +6805,7 @@ impl AnthropicRuntimeClient {
         self.reasoning_effort = effort;
     }
 
-    pub fn set_sse_tx(&mut self, tx: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+    pub fn set_sse_tx(&mut self, tx: Option<tokio::sync::mpsc::Sender<String>>) {
         self.sse_tx = tx;
     }
 }
@@ -6950,7 +6960,9 @@ impl AnthropicRuntimeClient {
                                 if let Some(ev) = runtime::sse::format_assistant_event(
                                     &AssistantEvent::TextDelta(text.clone()),
                                 ) {
-                                    let _ = tx.send(ev.data);
+                                    if tx.send(ev.data).await.is_err() {
+                                        break; // Client disconnected
+                                    }
                                 }
                             }
                             events.push(AssistantEvent::TextDelta(text));

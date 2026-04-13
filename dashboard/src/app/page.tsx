@@ -11,6 +11,7 @@ type Message = {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [isSending, setIsSending] = useState(false);
   const [healthStatus, setHealthStatus] = useState('Checking...');
 
   useEffect(() => {
@@ -20,7 +21,8 @@ export default function Home() {
   }, []);
 
   const handleSend = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() || isSending) return;
+    setIsSending(true);
 
     // Optimistically add user message
     const newMessages: Message[] = [...messages, { role: 'user', content: input }];
@@ -48,47 +50,55 @@ export default function Home() {
       // Push an empty assistant message we'll update in-place
       setMessages((prev) => [...prev, { role: 'assistant', content: '' }]);
 
+      let buffer = '';
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
 
         const chunk = decoder.decode(value, { stream: true });
-        // The chunk might contain multiple "data: {}\\n\\n" strings
-        const lines = chunk.split('\n');
+        buffer += chunk;
 
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const dataStr = line.slice(6).trim();
-            if (!dataStr) continue;
-            try {
-              if (dataStr === '{}') continue; // Stop event empty payload
-              const payload = JSON.parse(dataStr);
-              // Simple heuristic: if it's a string, it's a text delta (because we sent JSON serialized string in Rust)
-              if (typeof payload === 'string') {
-                assistantContent += payload;
-                setMessages((prev) => {
-                  const last = prev[prev.length - 1];
-                  const newPrev = prev.slice(0, prev.length - 1);
-                  return [...newPrev, { ...last, content: assistantContent }];
-                });
-              } else if (payload && typeof payload === 'object' && payload.name) {
-                // It's a tool use
-                assistantContent += `\n*[Using tool: ${payload.name}]*\n`;
-                setMessages((prev) => {
-                  const last = prev[prev.length - 1];
-                  const newPrev = prev.slice(0, prev.length - 1);
-                  return [...newPrev, { ...last, content: assistantContent }];
-                });
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary !== -1) {
+          const sseEvent = buffer.slice(0, boundary).trim();
+          buffer = buffer.slice(boundary + 2);
+
+          if (sseEvent.startsWith('data: ')) {
+            const dataStr = sseEvent.slice(6).trim();
+            if (dataStr) {
+              try {
+                if (dataStr !== '{}') {
+                  const payload = JSON.parse(dataStr);
+                  if (typeof payload === 'string') {
+                    assistantContent += payload;
+                    setMessages((prev) => {
+                      const last = prev[prev.length - 1];
+                      const newPrev = prev.slice(0, prev.length - 1);
+                      return [...newPrev, { ...last, content: assistantContent }];
+                    });
+                  } else if (payload && typeof payload === 'object' && payload.name) {
+                    assistantContent += `\n*[Using tool: ${payload.name}]*\n`;
+                    setMessages((prev) => {
+                      const last = prev[prev.length - 1];
+                      const newPrev = prev.slice(0, prev.length - 1);
+                      return [...newPrev, { ...last, content: assistantContent }];
+                    });
+                  }
+                }
+              } catch (e) {
+                console.error('Failed to parse SSE payload', dataStr, e);
               }
-            } catch (e) {
-              console.error('Failed to parse SSE payload', dataStr, e);
             }
           }
+          boundary = buffer.indexOf('\n\n');
         }
       }
     } catch (err) {
       console.error('Failed to stream response:', err);
       setMessages((prev) => [...prev, { role: 'assistant', content: '\n*[Error: Could not connect to API]*' }]);
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -155,7 +165,8 @@ export default function Home() {
             />
             <button
               onClick={handleSend}
-              className="bg-orange-500 hover:bg-orange-600 text-white px-6 py-3 rounded-lg font-medium transition"
+              disabled={isSending}
+              className={`text-white px-6 py-3 rounded-lg font-medium transition ${isSending ? 'bg-orange-500/50 cursor-not-allowed' : 'bg-orange-500 hover:bg-orange-600'}`}
             >
               Send
             </button>
