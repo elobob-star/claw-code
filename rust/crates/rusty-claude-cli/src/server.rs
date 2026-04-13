@@ -1,5 +1,6 @@
 use axum::{
     extract::{Json, State},
+    response::sse::{Event, Sse},
     response::IntoResponse,
     routing::{get, post},
     Router,
@@ -7,7 +8,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::convert::Infallible;
 use tower_http::cors::CorsLayer;
+use tokio_stream::StreamExt as _;
 
 use crate::{AllowedToolSet, LiveCli};
 use runtime::PermissionMode;
@@ -19,6 +22,11 @@ pub struct AppState {
 #[derive(Serialize)]
 pub struct HealthResponse {
     pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct ChatRequest {
+    pub message: String,
 }
 
 pub async fn run_server(
@@ -45,8 +53,7 @@ pub async fn run_server(
 
     let app = Router::new()
         .route("/api/health", get(health_handler))
-        // TODO: add route to fetch chat history
-        // TODO: add route to send message (SSE)
+        .route("/api/chat", post(chat_handler))
         .layer(CorsLayer::permissive())
         .with_state(shared_state);
 
@@ -67,3 +74,47 @@ async fn health_handler() -> impl IntoResponse {
 
 // In real app, we would add the /api/chat route to run commands against the shared LiveCli instance
 // For the structural scaffolding, we've set up the server instance and the shared LiveCli
+
+async fn chat_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChatRequest>,
+) -> impl IntoResponse {
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(128);
+
+    let cli_state = state.cli.clone();
+    let input = req.message.clone();
+
+    // Run the turn in a blocking task so we don't block the async executor
+    tokio::task::spawn_blocking(move || {
+        let mut cli_guard = cli_state.lock().unwrap();
+        if let Some(cli) = cli_guard.as_mut() {
+            let _ = cli.run_turn_sse(&input, tx);
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx)
+        .map(|msg| Ok::<_, Infallible>(Event::default().data(msg)));
+
+    Sse::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum_test::TestServer;
+
+    #[tokio::test]
+    async fn health_check_returns_ok() {
+        let app = Router::new()
+            .route("/api/health", get(health_handler));
+
+        let server = TestServer::new(app).unwrap();
+        let response = server.get("/api/health").await;
+
+        assert_eq!(response.status_code(), StatusCode::OK);
+        response.assert_json(&HealthResponse {
+            status: "ok".to_string(),
+        });
+    }
+}

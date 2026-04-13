@@ -11,6 +11,7 @@ type Message = {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [isSending, setIsSending] = useState(false);
   const [healthStatus, setHealthStatus] = useState('Checking...');
 
   useEffect(() => {
@@ -19,21 +20,86 @@ export default function Home() {
       .catch(() => setHealthStatus('Offline'));
   }, []);
 
-  const handleSend = () => {
-    if (!input.trim()) return;
+  const handleSend = async () => {
+    if (!input.trim() || isSending) return;
+    setIsSending(true);
 
     // Optimistically add user message
     const newMessages: Message[] = [...messages, { role: 'user', content: input }];
     setMessages(newMessages);
     setInput('');
 
-    // Simulate backend response (since we haven't wired up streaming endpoint yet)
-    setTimeout(() => {
-      setMessages([...newMessages, {
-        role: 'assistant',
-        content: `I received your message: "${newMessages[newMessages.length - 1].content}". The full backend stream integration requires implementing SSE in the Rust Axum server.`
-      }]);
-    }, 1000);
+    try {
+      const response = await fetch('http://localhost:3000/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ message: input }),
+      });
+
+      if (!response.body) {
+        throw new Error('No readable stream returned');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+
+      let assistantContent = '';
+
+      // Push an empty assistant message we'll update in-place
+      setMessages((prev) => [...prev, { role: 'assistant', content: '' }]);
+
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value, { stream: true });
+        buffer += chunk;
+
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary !== -1) {
+          const sseEvent = buffer.slice(0, boundary).trim();
+          buffer = buffer.slice(boundary + 2);
+
+          if (sseEvent.startsWith('data: ')) {
+            const dataStr = sseEvent.slice(6).trim();
+            if (dataStr) {
+              try {
+                if (dataStr !== '{}') {
+                  const payload = JSON.parse(dataStr);
+                  if (typeof payload === 'string') {
+                    assistantContent += payload;
+                    setMessages((prev) => {
+                      const last = prev[prev.length - 1];
+                      const newPrev = prev.slice(0, prev.length - 1);
+                      return [...newPrev, { ...last, content: assistantContent }];
+                    });
+                  } else if (payload && typeof payload === 'object' && payload.name) {
+                    assistantContent += `\n*[Using tool: ${payload.name}]*\n`;
+                    setMessages((prev) => {
+                      const last = prev[prev.length - 1];
+                      const newPrev = prev.slice(0, prev.length - 1);
+                      return [...newPrev, { ...last, content: assistantContent }];
+                    });
+                  }
+                }
+              } catch (e) {
+                console.error('Failed to parse SSE payload', dataStr, e);
+              }
+            }
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+    } catch (err) {
+      console.error('Failed to stream response:', err);
+      setMessages((prev) => [...prev, { role: 'assistant', content: '\n*[Error: Could not connect to API]*' }]);
+    } finally {
+      setIsSending(false);
+    }
   };
 
   return (
@@ -99,7 +165,8 @@ export default function Home() {
             />
             <button
               onClick={handleSend}
-              className="bg-orange-500 hover:bg-orange-600 text-white px-6 py-3 rounded-lg font-medium transition"
+              disabled={isSending}
+              className={`text-white px-6 py-3 rounded-lg font-medium transition ${isSending ? 'bg-orange-500/50 cursor-not-allowed' : 'bg-orange-500 hover:bg-orange-600'}`}
             >
               Send
             </button>
