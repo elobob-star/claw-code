@@ -8,6 +8,55 @@ pub struct SseEvent {
     pub retry: Option<u64>,
 }
 
+use crate::conversation::AssistantEvent;
+
+#[must_use]
+pub fn format_assistant_event(event: &AssistantEvent) -> Option<SseEvent> {
+    match event {
+        AssistantEvent::TextDelta(text) => Some(SseEvent {
+            event: Some("TextDelta".to_string()),
+            data: serde_json::to_string(text).unwrap_or_default(),
+            id: None,
+            retry: None,
+        }),
+        AssistantEvent::ToolUse { id, name, input } => {
+            let payload = serde_json::json!({
+                "id": id,
+                "name": name,
+                "input": input,
+            });
+            Some(SseEvent {
+                event: Some("ToolUse".to_string()),
+                data: serde_json::to_string(&payload).unwrap_or_default(),
+                id: None,
+                retry: None,
+            })
+        }
+        AssistantEvent::Usage(usage) => Some(SseEvent {
+            event: Some("Usage".to_string()),
+            data: serde_json::to_string(&serde_json::json!({
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+                "cache_read_input_tokens": usage.cache_read_input_tokens,
+            }))
+            .unwrap_or_default(),
+            id: None,
+            retry: None,
+        }),
+        AssistantEvent::MessageStop => Some(SseEvent {
+            event: Some("MessageStop".to_string()),
+            data: "{}".to_string(),
+            id: None,
+            retry: None,
+        }),
+        AssistantEvent::PromptCache(_) => {
+            // Ignore PromptCache events for SSE output, or implement if needed
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct IncrementalSseParser {
     buffer: String,

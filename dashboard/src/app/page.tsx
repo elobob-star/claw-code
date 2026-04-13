@@ -19,7 +19,7 @@ export default function Home() {
       .catch(() => setHealthStatus('Offline'));
   }, []);
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!input.trim()) return;
 
     // Optimistically add user message
@@ -27,13 +27,69 @@ export default function Home() {
     setMessages(newMessages);
     setInput('');
 
-    // Simulate backend response (since we haven't wired up streaming endpoint yet)
-    setTimeout(() => {
-      setMessages([...newMessages, {
-        role: 'assistant',
-        content: `I received your message: "${newMessages[newMessages.length - 1].content}". The full backend stream integration requires implementing SSE in the Rust Axum server.`
-      }]);
-    }, 1000);
+    try {
+      const response = await fetch('http://localhost:3000/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ message: input }),
+      });
+
+      if (!response.body) {
+        throw new Error('No readable stream returned');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+
+      let assistantContent = '';
+
+      // Push an empty assistant message we'll update in-place
+      setMessages((prev) => [...prev, { role: 'assistant', content: '' }]);
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value, { stream: true });
+        // The chunk might contain multiple "data: {}\\n\\n" strings
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const dataStr = line.slice(6).trim();
+            if (!dataStr) continue;
+            try {
+              if (dataStr === '{}') continue; // Stop event empty payload
+              const payload = JSON.parse(dataStr);
+              // Simple heuristic: if it's a string, it's a text delta (because we sent JSON serialized string in Rust)
+              if (typeof payload === 'string') {
+                assistantContent += payload;
+                setMessages((prev) => {
+                  const last = prev[prev.length - 1];
+                  const newPrev = prev.slice(0, prev.length - 1);
+                  return [...newPrev, { ...last, content: assistantContent }];
+                });
+              } else if (payload && typeof payload === 'object' && payload.name) {
+                // It's a tool use
+                assistantContent += `\n*[Using tool: ${payload.name}]*\n`;
+                setMessages((prev) => {
+                  const last = prev[prev.length - 1];
+                  const newPrev = prev.slice(0, prev.length - 1);
+                  return [...newPrev, { ...last, content: assistantContent }];
+                });
+              }
+            } catch (e) {
+              console.error('Failed to parse SSE payload', dataStr, e);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Failed to stream response:', err);
+      setMessages((prev) => [...prev, { role: 'assistant', content: '\n*[Error: Could not connect to API]*' }]);
+    }
   };
 
   return (

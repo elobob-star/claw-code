@@ -3129,7 +3129,7 @@ struct ManagedSessionSummary {
     branch_name: Option<String>,
 }
 
-struct LiveCli {
+pub struct LiveCli {
     model: String,
     allowed_tools: Option<AllowedToolSet>,
     permission_mode: PermissionMode,
@@ -3737,6 +3737,27 @@ impl LiveCli {
         self.runtime.shutdown_plugins()?;
         self.runtime = runtime;
         Ok(())
+    }
+
+    pub fn run_turn_sse(
+        &mut self,
+        input: &str,
+        tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut runtime, hook_abort_monitor) = self.prepare_turn_runtime(true)?;
+
+        if let Some(client) = runtime.runtime.as_mut().map(runtime::ConversationRuntime::api_client_mut) {
+            client.set_sse_tx(Some(tx));
+        }
+
+        let mut permission_prompter = CliPermissionPrompter::new(self.permission_mode);
+        let result = runtime.run_turn(input, Some(&mut permission_prompter));
+        hook_abort_monitor.stop();
+        if result.is_ok() {
+            self.persist_session()?;
+        }
+        self.replace_runtime(runtime)?;
+        result.map(|_| ()).map_err(Into::into)
     }
 
     fn run_turn(&mut self, input: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -6700,6 +6721,7 @@ struct AnthropicRuntimeClient {
     tool_registry: GlobalToolRegistry,
     progress_reporter: Option<InternalPromptProgressReporter>,
     reasoning_effort: Option<String>,
+    sse_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl AnthropicRuntimeClient {
@@ -6765,11 +6787,16 @@ impl AnthropicRuntimeClient {
             tool_registry,
             progress_reporter,
             reasoning_effort: None,
+            sse_tx: None,
         })
     }
 
     fn set_reasoning_effort(&mut self, effort: Option<String>) {
         self.reasoning_effort = effort;
+    }
+
+    pub fn set_sse_tx(&mut self, tx: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+        self.sse_tx = tx;
     }
 }
 
@@ -6918,6 +6945,13 @@ impl AnthropicRuntimeClient {
                                 write!(out, "{rendered}")
                                     .and_then(|()| out.flush())
                                     .map_err(|error| RuntimeError::new(error.to_string()))?;
+                            }
+                            if let Some(tx) = &self.sse_tx {
+                                if let Some(ev) = runtime::sse::format_assistant_event(
+                                    &AssistantEvent::TextDelta(text.clone()),
+                                ) {
+                                    let _ = tx.send(ev.data);
+                                }
                             }
                             events.push(AssistantEvent::TextDelta(text));
                         }
