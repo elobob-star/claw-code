@@ -3751,7 +3751,11 @@ impl LiveCli {
             .as_mut()
             .map(runtime::ConversationRuntime::api_client_mut)
         {
-            client.set_sse_tx(Some(tx));
+            client.set_sse_tx(Some(tx.clone()));
+        }
+
+        if let Some(runtime_inner) = runtime.runtime.as_mut() {
+            runtime_inner.set_sse_tx(Some(tx));
         }
 
         let mut permission_prompter = CliPermissionPrompter::new(self.permission_mode);

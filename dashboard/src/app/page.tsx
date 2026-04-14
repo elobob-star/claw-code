@@ -8,8 +8,23 @@ type Message = {
   content: string;
 };
 
+type ToolExecution = {
+  name: string;
+  status: 'running' | 'completed' | 'error';
+  input?: string;
+  output?: string;
+};
+
+type SessionInfo = {
+  id: string;
+  updated_at_ms: number;
+  message_count: number;
+};
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [toolExecutions, setToolExecutions] = useState<ToolExecution[]>([]);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [healthStatus, setHealthStatus] = useState('Checking...');
@@ -18,6 +33,10 @@ export default function Home() {
     axios.get('http://localhost:3000/api/health')
       .then(res => setHealthStatus(res.data.status === 'ok' ? 'Online' : 'Error'))
       .catch(() => setHealthStatus('Offline'));
+
+    axios.get('http://localhost:3000/api/sessions')
+      .then(res => setSessions(res.data.sessions || []))
+      .catch(console.error);
   }, []);
 
   const handleSend = async () => {
@@ -64,20 +83,42 @@ export default function Home() {
           const sseEvent = buffer.slice(0, boundary).trim();
           buffer = buffer.slice(boundary + 2);
 
-          if (sseEvent.startsWith('data: ')) {
-            const dataStr = sseEvent.slice(6).trim();
-            if (dataStr) {
-              try {
-                if (dataStr !== '{}') {
+          if (sseEvent.startsWith('event: ')) {
+            const lines = sseEvent.split('\n');
+            const eventType = lines[0].slice(7).trim();
+            const dataLine = lines.find((l: string) => l.startsWith('data: '));
+
+            if (dataLine) {
+              const dataStr = dataLine.slice(6).trim();
+              if (dataStr && dataStr !== '{}') {
+                try {
                   const payload = JSON.parse(dataStr);
-                  if (typeof payload === 'string') {
+
+                  if (eventType === 'TextDelta' && typeof payload === 'string') {
                     assistantContent += payload;
                     setMessages((prev) => {
                       const last = prev[prev.length - 1];
                       const newPrev = prev.slice(0, prev.length - 1);
                       return [...newPrev, { ...last, content: assistantContent }];
                     });
-                  } else if (payload && typeof payload === 'object' && payload.name) {
+                  } else if (eventType === 'ToolStart') {
+                    setToolExecutions(prev => [...prev, {
+                      name: payload.name,
+                      status: 'running',
+                      input: payload.input
+                    }]);
+                  } else if (eventType === 'ToolComplete') {
+                    setToolExecutions(prev => prev.map((tool, i) => {
+                      if (i === prev.length - 1 && tool.name === payload.name) {
+                        return {
+                          ...tool,
+                          status: payload.is_error ? 'error' : 'completed',
+                          output: payload.result
+                        };
+                      }
+                      return tool;
+                    }));
+                  } else if (eventType === 'ToolUse' && payload && typeof payload === 'object' && payload.name) {
                     assistantContent += `\n*[Using tool: ${payload.name}]*\n`;
                     setMessages((prev) => {
                       const last = prev[prev.length - 1];
@@ -85,9 +126,9 @@ export default function Home() {
                       return [...newPrev, { ...last, content: assistantContent }];
                     });
                   }
+                } catch (e) {
+                  console.error('Failed to parse SSE payload', dataStr, e);
                 }
-              } catch (e) {
-                console.error('Failed to parse SSE payload', dataStr, e);
               }
             }
           }
@@ -99,6 +140,11 @@ export default function Home() {
       setMessages((prev) => [...prev, { role: 'assistant', content: '\n*[Error: Could not connect to API]*' }]);
     } finally {
       setIsSending(false);
+
+      // Refresh sessions
+      axios.get('http://localhost:3000/api/sessions')
+        .then(res => setSessions(res.data.sessions || []))
+        .catch(console.error);
     }
   };
 
@@ -121,6 +167,12 @@ export default function Home() {
             <li className="bg-gray-800 px-3 py-2 rounded-md text-sm cursor-pointer border-l-2 border-orange-500 transition">
               Current Session
             </li>
+            {sessions.map(s => (
+              <li key={s.id} className="text-gray-400 px-3 py-2 rounded-md text-sm cursor-pointer hover:bg-gray-800 transition">
+                <div className="truncate font-medium">{s.id.substring(0, 8)}...</div>
+                <div className="text-xs text-gray-500">{new Date(s.updated_at_ms).toLocaleString()} - {s.message_count} msgs</div>
+              </li>
+            ))}
           </ul>
         </div>
       </aside>
@@ -142,7 +194,7 @@ export default function Home() {
                 {msg.role === 'assistant' && (
                   <div className="w-8 h-8 rounded-full bg-orange-500 flex items-center justify-center font-bold shrink-0">C</div>
                 )}
-                <div className={`rounded-lg p-4 max-w-2xl ${msg.role === 'user' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-200'}`}>
+                <div className={`rounded-lg p-4 max-w-2xl ${msg.role === 'user' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-200'} whitespace-pre-wrap`}>
                   {msg.content}
                 </div>
                 {msg.role === 'user' && (
@@ -178,7 +230,29 @@ export default function Home() {
       <aside className="w-80 bg-gray-900 border-l border-gray-800 p-4 flex flex-col">
         <h3 className="text-sm font-semibold uppercase tracking-wider text-gray-400 mb-4">Activity Inspector</h3>
         <div className="flex-1 space-y-4 overflow-y-auto">
-          <div className="text-sm text-gray-500 italic">No tool calls active.</div>
+          {toolExecutions.length === 0 ? (
+            <div className="text-sm text-gray-500 italic">No tool calls active.</div>
+          ) : (
+            toolExecutions.map((tool, i) => (
+              <div key={i} className="bg-gray-800 rounded-lg p-3 border border-gray-700">
+                <div className="flex justify-between items-center mb-2">
+                  <span className="font-medium text-sm text-orange-400">{tool.name}</span>
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${
+                    tool.status === 'running' ? 'bg-blue-900 text-blue-300' :
+                    tool.status === 'completed' ? 'bg-green-900 text-green-300' :
+                    'bg-red-900 text-red-300'
+                  }`}>
+                    {tool.status}
+                  </span>
+                </div>
+                {tool.output && (
+                  <div className="mt-2 text-xs text-gray-300 font-mono bg-gray-950 p-2 rounded max-h-32 overflow-y-auto break-all">
+                    {tool.output.length > 500 ? tool.output.substring(0, 500) + '...' : tool.output}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
       </aside>
     </main>

@@ -1,0 +1,1 @@
+sed -i '/pub fn with_hook_progress_reporter/i\    pub fn set_sse_tx(&mut self, tx: Option<tokio::sync::mpsc::Sender<String>>) {\n        self.sse_tx = tx;\n    }\n' rust/crates/runtime/src/conversation.rs
