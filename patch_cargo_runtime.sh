@@ -1,0 +1,1 @@
+sed -i 's/tokio = { version = "1", features = \["io-std", "io-util", "macros", "process", "rt", "rt-multi-thread", "time"\] }/tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt", "rt-multi-thread", "time", "sync"] }/' rust/crates/runtime/Cargo.toml
