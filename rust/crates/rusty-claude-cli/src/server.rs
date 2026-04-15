@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Json, State},
+    extract::{Json, Path, State},
     response::sse::{Event, Sse},
     response::IntoResponse,
     routing::{get, post},
@@ -55,6 +55,7 @@ pub async fn run_server(
     let app = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/sessions", get(sessions_handler))
+        .route("/api/sessions/:id", get(session_handler))
         .route("/api/chat", post(chat_handler))
         .layer(CorsLayer::permissive())
         .with_state(shared_state);
@@ -90,6 +91,11 @@ async fn chat_handler(
     tokio::task::spawn_blocking(move || {
         let mut cli_guard = cli_state.lock().unwrap();
         if let Some(cli) = cli_guard.as_mut() {
+            if let Some(requested_session_id) = req.session_id {
+                if cli.session_id() != requested_session_id {
+                    let _ = cli.resume_session(Some(requested_session_id));
+                }
+            }
             let _ = cli.run_turn_sse(&input, tx);
         }
     });
@@ -111,6 +117,7 @@ mod tests {
         let app = Router::new()
             .route("/api/health", get(health_handler));
         .route("/api/sessions", get(sessions_handler))
+        .route("/api/sessions/:id", get(session_handler))
 
         let server = TestServer::new(app).unwrap();
         let response = server.get("/api/health").await;
@@ -160,4 +167,20 @@ async fn sessions_handler() -> impl IntoResponse {
     }
 
     Json(SessionsResponse { sessions })
+}
+
+async fn session_handler(Path(id): Path<String>) -> impl IntoResponse {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(store) = SessionStore::from_cwd(cwd) {
+            if let Ok(loaded) = store.load_session(&id) {
+                if let Ok(json) = loaded.session.to_json() {
+                    return axum::response::Response::builder()
+                        .header("Content-Type", "application/json")
+                        .body(json.render())
+                        .unwrap();
+                }
+            }
+        }
+    }
+    axum::response::Response::builder().status(404).body("Not found".to_string()).unwrap()
 }

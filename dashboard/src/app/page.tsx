@@ -27,6 +27,7 @@ export default function Home() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [healthStatus, setHealthStatus] = useState('Checking...');
 
   useEffect(() => {
@@ -38,6 +39,44 @@ export default function Home() {
       .then(res => setSessions(res.data.sessions || []))
       .catch(console.error);
   }, []);
+
+  const handleSessionClick = async (id: string) => {
+    setActiveSessionId(id);
+    try {
+      const res = await axios.get(`http://localhost:3000/api/sessions/${id}`);
+      const sessionData = res.data;
+      if (sessionData && sessionData.messages) {
+        const loadedMessages: Message[] = sessionData.messages.map((m: Record<string, unknown>) => {
+          let content = '';
+          if (m.blocks && Array.isArray(m.blocks)) {
+            content = m.blocks.map((b: Record<string, unknown>) => {
+              if (b.type === 'Text' || b.Text) {
+                return b.text || (b.Text as Record<string, unknown>)?.text || '';
+              } else if (b.type === 'ToolUse' || b.ToolUse) {
+                const toolName = b.name || (b.ToolUse as Record<string, unknown>)?.name;
+                return `\n*[Using tool: ${toolName}]*\n`;
+              } else if (b.type === 'ToolResult' || b.ToolResult) {
+                return ''; // We don't display raw tool results in the chat by default
+              }
+              return '';
+            }).join('');
+          }
+
+          let role = m.role as string;
+          if (role === 'System') role = 'assistant';
+          if (role === 'User') role = 'user';
+          if (role === 'Assistant') role = 'assistant';
+          if (role === 'Tool') role = 'assistant';
+
+          return { role: role.toLowerCase() as 'user' | 'assistant', content };
+        });
+        setMessages(loadedMessages);
+        setToolExecutions([]); // Clear tool executions on switch
+      }
+    } catch (e) {
+      console.error("Failed to load session details", e);
+    }
+  };
 
   const handleSend = async () => {
     if (!input.trim() || isSending) return;
@@ -54,7 +93,7 @@ export default function Home() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ message: input }),
+        body: JSON.stringify({ message: input, session_id: activeSessionId }),
       });
 
       if (!response.body) {
@@ -164,11 +203,15 @@ export default function Home() {
             </span>
           </div>
           <ul className="space-y-2">
-            <li className="bg-gray-800 px-3 py-2 rounded-md text-sm cursor-pointer border-l-2 border-orange-500 transition">
+            <li
+              onClick={() => { setActiveSessionId(null); setMessages([]); setToolExecutions([]); }}
+              className={`px-3 py-2 rounded-md text-sm cursor-pointer transition ${!activeSessionId ? 'bg-gray-800 border-l-2 border-orange-500' : 'text-gray-400 hover:bg-gray-800'}`}
+            >
               Current Session
             </li>
             {sessions.map(s => (
-              <li key={s.id} className="text-gray-400 px-3 py-2 rounded-md text-sm cursor-pointer hover:bg-gray-800 transition">
+              <li key={s.id} onClick={() => handleSessionClick(s.id)}
+                className={`px-3 py-2 rounded-md text-sm cursor-pointer transition ${activeSessionId === s.id ? 'bg-gray-800 border-l-2 border-orange-500 text-white' : 'text-gray-400 hover:bg-gray-800'}`}>
                 <div className="truncate font-medium">{s.id.substring(0, 8)}...</div>
                 <div className="text-xs text-gray-500">{new Date(s.updated_at_ms).toLocaleString()} - {s.message_count} msgs</div>
               </li>
